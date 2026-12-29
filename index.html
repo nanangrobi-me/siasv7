@@ -354,6 +354,7 @@
     <script src="https://cdn.datatables.net/1.13.6/js/dataTables.bootstrap5.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
     <script>
         const LOGO_SVG = `<img src="logo.png" alt="Logo SDN 011 Sangatta Selatan" style="width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.15));" onerror="this.onerror=null; this.src='https://placehold.co/100x100/059669/ffffff?text=011';">`;
@@ -2426,9 +2427,13 @@
             </div>
 
             <div class="card-custom d-none" id="nilai-daftar-card">
-                <div class="d-flex justify-content-between align-items-center mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
                     <h5 class="fw-bold mb-0">Tabel Penilaian</h5>
-                    <button class="btn btn-success btn-sm" onclick="exportNilaiExcel()"><i class="fa-solid fa-file-excel me-1"></i> Cetak Excel</button>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" onclick="downloadNilaiTemplate()"><i class="fa-solid fa-file-arrow-down me-1"></i> Template Excel</button>
+                        <button type="button" class="btn btn-outline-primary btn-sm" onclick="showImportNilaiModal()"><i class="fa-solid fa-file-import me-1"></i> Import Excel</button>
+                        <button type="button" class="btn btn-success btn-sm" onclick="exportNilaiExcel()"><i class="fa-solid fa-file-excel me-1"></i> Cetak Excel</button>
+                    </div>
                 </div>
                 <div class="table-responsive">
                     <table class="table table-bordered text-center align-middle text-dark" id="tabel-penilaian-data" style="font-size:13px;">
@@ -2458,6 +2463,32 @@
                     <button class="btn btn-success btn-sm px-4 py-2 fw-bold" onclick="saveBatchNilai()" style="background-color: var(--primary-color); border:none;">
                         <i class="fa-solid fa-floppy-disk me-1"></i> Simpan Nilai
                     </button>
+                </div>
+            </div>
+
+            <div class="modal fade" id="importNilaiModal" tabindex="-1" aria-hidden="true">
+                <div class="modal-dialog">
+                    <div class="modal-content text-dark">
+                        <div class="modal-header">
+                            <h5 class="modal-title fw-bold">Import Nilai dari Excel</h5>
+                            <button type="button" class="btn-close" onclick="hideModalSafe('importNilaiModal')"></button>
+                        </div>
+                        <div class="modal-body">
+                            <div class="alert alert-info py-2 small mb-3">
+                                <i class="fa-solid fa-circle-info me-1"></i> Unduh <strong>Template Excel</strong> terlebih dahulu agar daftar NIS dan Nama siswa sesuai. Setelah diimpor, periksa kembali lalu klik tombol <strong>Simpan Nilai</strong>.
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label fw-semibold">Pilih Berkas Excel / CSV</label>
+                                <input type="file" id="import-nilai-file" class="form-control" accept=".xlsx,.xls,.csv">
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="hideModalSafe('importNilaiModal')">Tutup</button>
+                            <button type="button" class="btn btn-primary btn-sm" onclick="processImportNilai()" style="background-color: var(--primary-color); border:none;">
+                                <i class="fa-solid fa-upload me-1"></i> Mulai Import
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>`;
         }
@@ -2707,6 +2738,173 @@
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
+        }
+
+        function downloadNilaiTemplate() {
+            if (!window.activeNilaiSiswa || window.activeNilaiSiswa.length === 0) {
+                Swal.fire('Peringatan', 'Muat daftar siswa terlebih dahulu sebelum mengunduh template.', 'warning');
+                return;
+            }
+
+            const kelas = document.getElementById("nilai-kelas").value || "Kelas";
+            const mapel = document.getElementById("nilai-mapel").value || "Mapel";
+            const sem = document.getElementById("nilai-semester").value || "Semester";
+            const safeFileName = `Template_Nilai_${kelas}_${mapel}_${sem}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+
+            const rows = window.activeNilaiSiswa.map(s => ({
+                NIS: s.NIS,
+                Nama: s.Nama,
+                TP1: s.TP1 !== '' ? Number(s.TP1) : '',
+                TP2: s.TP2 !== '' ? Number(s.TP2) : '',
+                TP3: s.TP3 !== '' ? Number(s.TP3) : '',
+                TP4: s.TP4 !== '' ? Number(s.TP4) : '',
+                TP5: s.TP5 !== '' ? Number(s.TP5) : '',
+                TP6: s.TP6 !== '' ? Number(s.TP6) : '',
+                Sumatif: s.Sumatif !== '' ? Number(s.Sumatif) : '',
+                Projek: s.Projek !== '' ? Number(s.Projek) : ''
+            }));
+
+            if (typeof XLSX !== 'undefined') {
+                const ws = XLSX.utils.json_to_sheet(rows);
+                ws['!cols'] = [
+                    { wch: 12 }, { wch: 30 },
+                    { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 },
+                    { wch: 10 }, { wch: 10 }
+                ];
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "Template Nilai");
+                XLSX.writeFile(wb, `${safeFileName}.xlsx`);
+            } else {
+                // Fallback ke CSV jika library XLSX belum termuat
+                const headers = ["NIS", "Nama", "TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "Sumatif", "Projek"];
+                const csvLines = [headers.join(",")];
+                rows.forEach(r => {
+                    csvLines.push(headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(","));
+                });
+                const blob = new Blob(['\ufeff' + csvLines.join("\n")], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${safeFileName}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            }
+        }
+
+        function showImportNilaiModal() {
+            if (!window.activeNilaiSiswa || window.activeNilaiSiswa.length === 0) {
+                Swal.fire('Peringatan', 'Muat daftar siswa terlebih dahulu sebelum mengimpor nilai.', 'warning');
+                return;
+            }
+            const fileInput = document.getElementById("import-nilai-file");
+            if (fileInput) fileInput.value = "";
+            showModalSafe('importNilaiModal');
+        }
+
+        function processImportNilai() {
+            const fileInput = document.getElementById("import-nilai-file");
+            if (!fileInput || !fileInput.files.length) {
+                Swal.fire('Peringatan', 'Silakan pilih file Excel (.xlsx / .xls) atau CSV terlebih dahulu.', 'warning');
+                return;
+            }
+            if (typeof XLSX === 'undefined') {
+                Swal.fire('Gagal', 'Pustaka pembaca Excel belum termuat. Periksa koneksi internet Anda lalu muat ulang halaman.', 'error');
+                return;
+            }
+
+            const file = fileInput.files[0];
+            const reader = new FileReader();
+
+            reader.onload = function(e) {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    const firstSheetName = workbook.SheetNames[0];
+                    const sheet = workbook.Sheets[firstSheetName];
+                    const jsonRows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+
+                    if (!jsonRows || jsonRows.length === 0) {
+                        Swal.fire('Informasi', 'File Excel kosong atau tidak memiliki data baris.', 'info');
+                        return;
+                    }
+
+                    // Helper untuk membaca kolom secara fleksibel (tidak sensitif spasi & huruf besar/kecil)
+                    const getVal = (row, keys) => {
+                        const normalizedRow = {};
+                        Object.keys(row).forEach(k => {
+                            normalizedRow[String(k).toLowerCase().replace(/\s+/g, '')] = row[k];
+                        });
+                        for (const k of keys) {
+                            const v = normalizedRow[k];
+                            if (v !== undefined && v !== null && String(v).trim() !== '') {
+                                return v;
+                            }
+                        }
+                        return '';
+                    };
+
+                    const cleanScore = (val) => {
+                        if (val === '' || val === null || val === undefined) return '';
+                        const num = Number(String(val).replace(',', '.').trim());
+                        if (isNaN(num)) return '';
+                        return Math.min(100, Math.max(0, num));
+                    };
+
+                    let matchedCount = 0;
+
+                    jsonRows.forEach(row => {
+                        const rowNis = String(getVal(row, ['nis'])).trim();
+                        const rowNama = String(getVal(row, ['nama', 'namalengkap', 'siswa'])).trim().toLowerCase();
+
+                        const idx = window.activeNilaiSiswa.findIndex(s => {
+                            if (rowNis && String(s.NIS).trim() === rowNis) return true;
+                            if (rowNama && String(s.Nama).trim().toLowerCase() === rowNama) return true;
+                            return false;
+                        });
+
+                        if (idx !== -1) {
+                            const fieldsMap = [
+                                { id: `tp1-${idx}`, val: cleanScore(getVal(row, ['tp1'])) },
+                                { id: `tp2-${idx}`, val: cleanScore(getVal(row, ['tp2'])) },
+                                { id: `tp3-${idx}`, val: cleanScore(getVal(row, ['tp3'])) },
+                                { id: `tp4-${idx}`, val: cleanScore(getVal(row, ['tp4'])) },
+                                { id: `tp5-${idx}`, val: cleanScore(getVal(row, ['tp5'])) },
+                                { id: `tp6-${idx}`, val: cleanScore(getVal(row, ['tp6'])) },
+                                { id: `sum-${idx}`, val: cleanScore(getVal(row, ['sumatif', 'sum'])) },
+                                { id: `proj-${idx}`, val: cleanScore(getVal(row, ['projek', 'proyek', 'proj'])) }
+                            ];
+
+                            fieldsMap.forEach(f => {
+                                const inputEl = document.getElementById(f.id);
+                                if (inputEl) inputEl.value = f.val;
+                            });
+
+                            calcNilai(idx);
+                            matchedCount++;
+                        }
+                    });
+
+                    hideModalSafe('importNilaiModal');
+
+                    if (matchedCount > 0) {
+                        Swal.fire({
+                            icon: 'success',
+                            title: 'Import Berhasil!',
+                            html: `Nilai untuk <strong>${matchedCount} siswa</strong> telah dimasukkan ke tabel dan dihitung otomatis.<br><small class="text-muted">Silakan periksa kembali lalu klik tombol <strong>Simpan Nilai</strong> untuk menyimpan ke database.</small>`,
+                            confirmButtonColor: '#059669'
+                        });
+                    } else {
+                        Swal.fire('Tidak Cocok', 'Tidak ada data NIS atau Nama siswa di file Excel yang cocok dengan daftar siswa di kelas ini.', 'warning');
+                    }
+                } catch (err) {
+                    console.error("Gagal membaca file Excel:", err);
+                    Swal.fire('Gagal Membaca File', 'Pastikan format file adalah Excel (.xlsx / .xls) atau CSV yang valid.', 'error');
+                }
+            };
+
+            reader.readAsArrayBuffer(file);
         }
 
         function getCetakJurnalHTML() {
