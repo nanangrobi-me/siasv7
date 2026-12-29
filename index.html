@@ -245,6 +245,9 @@
                 padding: 2rem;
                 text-align: center;
             }
+            .auth-right-form {
+                width: 100%;
+            }
         }
 
         /* Hilangkan spinner/panah pada input type number */
@@ -426,10 +429,14 @@
             if (State.currentUser && State.currentUser.role === 'Admin') {
                 return db.Kelas.map(k => k.KodeKelas);
             }
-            const teacherName = State.currentUser ? State.currentUser.nama : "";
-            const classesAsWali = db.Kelas.filter(k => k.WaliKelas === teacherName).map(k => k.KodeKelas);
+            const teacherName = State.currentUser ? String(State.currentUser.nama).trim().toLowerCase() : "";
+            const classesAsWali = db.Kelas
+                .filter(k => String(k.WaliKelas || "").trim().toLowerCase() === teacherName)
+                .map(k => k.KodeKelas);
             const classesAsSubjectTeacher = db.MataPelajaran 
-                ? db.MataPelajaran.filter(m => m.GuruPengampu === teacherName).map(m => m.Kelas) 
+                ? db.MataPelajaran
+                    .filter(m => String(m.GuruPengampu || "").trim().toLowerCase() === teacherName)
+                    .map(m => m.Kelas) 
                 : [];
             let allowed = [...new Set([...classesAsWali, ...classesAsSubjectTeacher])].filter(Boolean);
             if (allowed.length === 0) allowed = db.Kelas.map(k => k.KodeKelas);
@@ -441,8 +448,10 @@
             if (State.currentUser && State.currentUser.role === 'Admin') {
                 return db.MataPelajaran.map(m => m.NamaMataPelajaran);
             }
-            const teacherName = State.currentUser ? State.currentUser.nama : "";
-            let allowed = db.MataPelajaran.filter(m => m.GuruPengampu === teacherName).map(m => m.NamaMataPelajaran);
+            const teacherName = State.currentUser ? String(State.currentUser.nama).trim().toLowerCase() : "";
+            let allowed = db.MataPelajaran
+                .filter(m => String(m.GuruPengampu || "").trim().toLowerCase() === teacherName)
+                .map(m => m.NamaMataPelajaran);
             if (allowed.length === 0) allowed = db.MataPelajaran.map(m => m.NamaMataPelajaran);
             return [...new Set(allowed)];
         }
@@ -454,13 +463,30 @@
 
             const selectedKelas = kelasSelect.value;
             const isGuru = State.currentUser && State.currentUser.role === 'Guru';
-            const teacherName = State.currentUser ? State.currentUser.nama : "";
+            const teacherName = State.currentUser ? String(State.currentUser.nama).trim().toLowerCase() : "";
 
-            let filtered = db.MataPelajaran ? db.MataPelajaran.filter(m => m.Kelas === selectedKelas) : [];
-            if (isGuru) filtered = filtered.filter(m => m.GuruPengampu === teacherName);
+            let filtered = db.MataPelajaran ? db.MataPelajaran.filter(m => String(m.Kelas).trim() === String(selectedKelas).trim()) : [];
+            if (isGuru) {
+                const isWaliOfClass = db.Kelas && db.Kelas.some(k => 
+                    String(k.KodeKelas).trim() === String(selectedKelas).trim() &&
+                    String(k.WaliKelas || "").trim().toLowerCase() === teacherName
+                );
+                const ownMapel = filtered.filter(m => String(m.GuruPengampu || "").trim().toLowerCase() === teacherName);
+                if (ownMapel.length > 0) {
+                    filtered = ownMapel;
+                } else if (!isWaliOfClass) {
+                    filtered = [];
+                }
+            }
 
-            mapelSelect.innerHTML = '<option value="">-- Pilih Pelajaran --</option>' + 
-                filtered.map(m => `<option value="${m.NamaMataPelajaran}">${m.NamaMataPelajaran}</option>`).join('');
+            if (filtered.length > 0) {
+                mapelSelect.innerHTML = '<option value="">-- Pilih Pelajaran --</option>' + 
+                    filtered.map(m => `<option value="${m.NamaMataPelajaran}">${m.NamaMataPelajaran}</option>`).join('');
+            } else if (selectedKelas) {
+                mapelSelect.innerHTML = '<option value="">-- Pilih Pelajaran --</option><option value="Guru Kelas">Guru Kelas</option>';
+            } else {
+                mapelSelect.innerHTML = '<option value="">-- Pilih Kelas Dahulu --</option>';
+            }
         }
 
         function impersonateTeacher(index) {
@@ -511,8 +537,9 @@
             try {
                 const el = document.getElementById(id);
                 if (el && typeof bootstrap !== 'undefined') {
-                    let modalInstance = bootstrap.Modal.getInstance(el);
-                    if (!modalInstance) modalInstance = new bootstrap.Modal(el);
+                    document.querySelectorAll(".modal-backdrop").forEach(b => b.remove());
+                    el.style.display = "";
+                    const modalInstance = bootstrap.Modal.getOrCreateInstance(el);
                     modalInstance.show();
                 }
             } catch (e) {
@@ -523,18 +550,89 @@
         function hideModalSafe(id) {
             try {
                 const el = document.getElementById(id);
-                if (el && typeof bootstrap !== 'undefined') {
-                    const modalInstance = bootstrap.Modal.getInstance(el);
-                    if (modalInstance) modalInstance.hide();
+                if (el) {
+                    if (typeof bootstrap !== 'undefined') {
+                        const modalInstance = bootstrap.Modal.getInstance(el);
+                        if (modalInstance) {
+                            modalInstance.hide();
+                        }
+                    }
+                    el.classList.remove("show");
+                    el.style.display = "none";
+                    el.setAttribute("aria-hidden", "true");
                 }
                 document.querySelectorAll(".modal-backdrop").forEach(b => b.remove());
+                document.body.classList.remove("modal-open");
+                document.body.style.overflow = "";
+                document.body.style.paddingRight = "";
             } catch (e) {
                 console.error("Gagal menutup modal:", id, e);
             }
         }
 
+        // Validasi form yang jelas agar tombol Simpan tidak pernah diam/macet tanpa pesan
+        function validateFormFields(fields) {
+            const missing = [];
+            let firstEl = null;
+            for (const f of fields) {
+                const el = document.getElementById(f.id);
+                const val = el ? String(el.value || "").trim() : "";
+                if (!val) {
+                    missing.push(f.label);
+                    if (!firstEl && el) firstEl = el;
+                }
+            }
+            if (missing.length > 0) {
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Data Belum Lengkap',
+                    html: `Mohon lengkapi kolom wajib berikut:<br><strong>${missing.join(', ')}</strong>`,
+                    confirmButtonColor: '#059669'
+                }).then(() => {
+                    if (firstEl) firstEl.focus();
+                });
+                return false;
+            }
+            return true;
+        }
+
+        // Penyimpanan cache lokal yang aman dari error QuotaExceededError (>5MB)
+        function saveLocalDBSafe(dataObj) {
+            if (!dataObj) return;
+            try {
+                localStorage.setItem("sias_db", JSON.stringify(dataObj));
+            } catch (e) {
+                console.warn("Kuota localStorage penuh, mencoba menyimpan versi ringkas:", e.message);
+                try {
+                    // Coba simpan tanpa LogAktivitas terlebih dahulu
+                    const compactDb = { ...dataObj, LogAktivitas: [] };
+                    localStorage.setItem("sias_db", JSON.stringify(compactDb));
+                } catch (e2) {
+                    try {
+                        // Jika masih melebihi kuota, simpan data master & konfigurasi saja (data transaksi tetap utuh di memori/RAM & server)
+                        const minimalDb = {
+                            User: dataObj.User || [],
+                            Siswa: dataObj.Siswa || [],
+                            Guru: dataObj.Guru || [],
+                            MataPelajaran: dataObj.MataPelajaran || [],
+                            Kelas: dataObj.Kelas || [],
+                            JurnalMengajar: (dataObj.JurnalMengajar || []).slice(-100),
+                            Absensi: [],
+                            Nilai: [],
+                            Pengaturan: dataObj.Pengaturan || DB_DEFAULTS.Pengaturan,
+                            LogAktivitas: []
+                        };
+                        localStorage.setItem("sias_db", JSON.stringify(minimalDb));
+                    } catch (e3) {
+                        // Bersihkan cache lama agar tidak mengganggu operasional aplikasi
+                        console.warn("Cache localStorage dilewati karena batas kuota browser:", e3.message);
+                        try { localStorage.removeItem("sias_db"); } catch (_) {}
+                    }
+                }
+            }
+        }
+
         function initAppDatabase() {
-            // Muat instan dari cache lokal demi kecepatan maksimal
             try {
                 db = JSON.parse(localStorage.getItem("sias_db"));
             } catch (e) {
@@ -543,21 +641,22 @@
             
             if (!db || !db.Pengaturan || !db.User) {
                 db = JSON.parse(JSON.stringify(DB_DEFAULTS));
-                localStorage.setItem("sias_db", JSON.stringify(db));
+                saveLocalDBSafe(db);
             }
             window.db = db;
             initApp();
 
-            // Paksa pembaruan data & segarkan layar di belakang layar (Sinkronisasi antar gawai)
+            // Sinkronisasi data di latar belakang tanpa mengganggu modal atau form aktif
             fetch(GAS_API_URL + "?action=getAllData")
                 .then(res => res.json())
                 .then(data => {
                     if (data && data.Pengaturan) {
                         db = data;
-                        localStorage.setItem("sias_db", JSON.stringify(db));
+                        saveLocalDBSafe(db);
                         window.db = db;
-                        // Segarkan ulang tampilan agar hasil absen dari gawai lain langsung muncul!
-                        if (State.currentUser && State.currentView) {
+                        const isModalOpen = document.querySelector('.modal.show');
+                        const isInputActive = document.querySelector('#absensi-daftar-card:not(.d-none), #nilai-daftar-card:not(.d-none)');
+                        if (State.currentUser && State.currentView && !isModalOpen && !isInputActive) {
                             switchView(State.currentView);
                         }
                     }
@@ -567,25 +666,31 @@
 
         function saveDB(sheetName, dataObj, keyCol, keyVal) {
             window.db = db;
-            localStorage.setItem("sias_db", JSON.stringify(db));
-            fetchAPI({
+            saveLocalDBSafe(db);
+            return fetchAPI({
                 action: 'saveRecord',
                 sheetName: sheetName,
                 data: dataObj,
                 keyColumn: keyCol,
                 keyValue: keyVal
-            }).catch(err => console.error(`Sinkronisasi ${sheetName} gagal:`, err));
+            }).catch(err => {
+                console.error(`Sinkronisasi ${sheetName} gagal:`, err);
+                return { success: false, message: err.toString() };
+            });
         }
 
         function deleteDB(sheetName, keyCol, keyVal) {
             window.db = db;
-            localStorage.setItem("sias_db", JSON.stringify(db));
-            fetchAPI({
+            saveLocalDBSafe(db);
+            return fetchAPI({
                 action: 'deleteRecord',
                 sheetName: sheetName,
                 keyColumn: keyCol,
                 keyValue: keyVal
-            }).catch(err => console.error(`Hapus data ${sheetName} gagal:`, err));
+            }).catch(err => {
+                console.error(`Hapus data ${sheetName} gagal:`, err);
+                return { success: false, message: err.toString() };
+            });
         }
 
         function logAktivitas(aktivitas) {
@@ -864,6 +969,8 @@
                 if (result.isConfirmed) {
                     sessionStorage.clear();
                     State.currentUser = null;
+                    State.originalUser = null;
+                    State.isImpersonating = false;
                     initApp();
                 }
             });
@@ -871,7 +978,7 @@
 
         async function getDashboardHTML() {
             const isGuru = State.currentUser && State.currentUser.role === 'Guru';
-            const teacherName = State.currentUser ? State.currentUser.nama : "";
+            const teacherName = State.currentUser ? String(State.currentUser.nama || "").trim().toLowerCase() : "";
             
             let guruLen = db.Guru ? db.Guru.length : 0;
             let siswaLen = db.Siswa ? db.Siswa.length : 0;
@@ -886,7 +993,7 @@
                 siswaLen = db.Siswa ? db.Siswa.filter(s => allowedClasses.includes(s.Kelas)).length : 0;
                 mapelLen = allowedMapel.length;
                 kelasLen = allowedClasses.length;
-                jurnalLen = db.JurnalMengajar ? db.JurnalMengajar.filter(j => j.Guru === teacherName).length : 0;
+                jurnalLen = db.JurnalMengajar ? db.JurnalMengajar.filter(j => String(j.Guru || "").trim().toLowerCase() === teacherName).length : 0;
                 absenLen = db.Absensi ? db.Absensi.filter(a => allowedClasses.includes(a.Kelas)).length : 0;
             }
 
@@ -1037,7 +1144,9 @@
                             </tr>
                         </thead>
                         <tbody>
-                            ${siswaArr.map((s, index) => `
+                            ${siswaArr.map((s) => {
+                                const realIdx = db.Siswa.indexOf(s);
+                                return `
                             <tr>
                                 <td><strong>${s.NIS}</strong></td>
                                 <td>${s.NISN}</td>
@@ -1050,12 +1159,13 @@
                                 ${!isGuru ? `
                                 <td class="text-center">
                                     <div class="btn-group btn-group-sm">
-                                        <button class="btn btn-outline-primary" onclick="editSiswa(${index})"><i class="fa-regular fa-pen-to-square"></i></button>
-                                        <button class="btn btn-outline-danger" onclick="deleteSiswa(${index})"><i class="fa-solid fa-trash"></i></button>
+                                        <button class="btn btn-outline-primary" onclick="editSiswa(${realIdx})"><i class="fa-regular fa-pen-to-square"></i></button>
+                                        <button class="btn btn-outline-danger" onclick="deleteSiswa(${realIdx})"><i class="fa-solid fa-trash"></i></button>
                                     </div>
                                 </td>
                                 ` : ''}
-                            </tr>`).join('')}
+                            </tr>`;
+                            }).join('')}
                         </tbody>
                     </table>
                 </div>
@@ -1089,56 +1199,56 @@
                             <h5 class="modal-title fw-bold">Formulir Data Siswa</h5>
                             <button type="button" class="btn-close" onclick="hideModalSafe('siswaModal')"></button>
                         </div>
-                        <form id="siswa-form" onsubmit="saveSiswa(event)">
+                        <form id="siswa-form" onsubmit="saveSiswa(event)" novalidate>
                             <div class="modal-body">
                                 <input type="hidden" id="siswa-idx">
                                 <div class="row g-3">
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">NIS</label>
-                                        <input type="text" id="siswa-nis" class="form-control" required>
+                                        <input type="text" id="siswa-nis" class="form-control">
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">NISN</label>
-                                        <input type="text" id="siswa-nisn" class="form-control" required>
+                                        <input type="text" id="siswa-nisn" class="form-control">
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">Nama Lengkap</label>
-                                        <input type="text" id="siswa-nama" class="form-control" required>
+                                        <input type="text" id="siswa-nama" class="form-control">
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">Jenis Kelamin</label>
-                                        <select id="siswa-jk" class="form-select" required>
+                                        <select id="siswa-jk" class="form-select">
                                             <option value="Laki-laki">Laki-laki</option>
                                             <option value="Perempuan">Perempuan</option>
                                         </select>
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">Kelas</label>
-                                        <select id="siswa-kelas" class="form-select" required>${optionsKelas}</select>
+                                        <select id="siswa-kelas" class="form-select">${optionsKelas || '<option value="">-- Belum Ada Kelas --</option>'}</select>
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">Tempat Lahir</label>
-                                        <input type="text" id="siswa-tempat" class="form-control" required>
+                                        <input type="text" id="siswa-tempat" class="form-control">
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">Tanggal Lahir</label>
-                                        <input type="date" id="siswa-tgl" class="form-control" required>
+                                        <input type="date" id="siswa-tgl" class="form-control">
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">Alamat</label>
-                                        <textarea id="siswa-alamat" class="form-control" rows="2" required></textarea>
+                                        <textarea id="siswa-alamat" class="form-control" rows="2"></textarea>
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">Nama Orang Tua</label>
-                                        <input type="text" id="siswa-ortu" class="form-control" required>
+                                        <input type="text" id="siswa-ortu" class="form-control">
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">No HP</label>
-                                        <input type="text" id="siswa-hp" class="form-control" required>
+                                        <input type="text" id="siswa-hp" class="form-control">
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label fw-semibold">Status</label>
-                                        <select id="siswa-status" class="form-select" required>
+                                        <select id="siswa-status" class="form-select">
                                             <option value="Aktif">Aktif</option>
                                             <option value="Non-Aktif">Non-Aktif</option>
                                             <option value="Lulus">Lulus</option>
@@ -1182,6 +1292,7 @@
 
         function deleteSiswa(idx) {
             const s = db.Siswa[idx];
+            if (!s) return;
             Swal.fire({
                 title: 'Hapus Siswa?',
                 text: `Hapus data ${s.Nama}?`,
@@ -1253,7 +1364,7 @@
                                             <button class="btn btn-xs ${hasAccount ? 'btn-outline-success' : 'btn-warning'} fw-bold" onclick="generateGuruAccount(${index})" style="font-size:11px;">
                                                 <i class="fa-solid fa-key"></i> ${hasAccount ? 'Reset' : 'Buat Akun'}
                                             </button>
-                                            ${hasAccount ? `<button class="btn btn-xs btn-outline-info fw-bold" onclick="impersonateTeacher(${index})" style="font-size:11px;"><i class="fa-solid fa-user-secret"></i></button>` : ''}
+                                            ${hasAccount ? `<button class="btn btn-xs btn-outline-info fw-bold" onclick="impersonateTeacher(${index})" style="font-size:11px;" title="Masuk sebagai guru ini"><i class="fa-solid fa-user-secret"></i></button>` : ''}
                                             <button class="btn btn-sm btn-outline-primary" onclick="editGuru(${index})"><i class="fa-regular fa-pen-to-square"></i></button>
                                             <button class="btn btn-sm btn-outline-danger" onclick="deleteGuru(${index})"><i class="fa-solid fa-trash"></i></button>
                                         </div>
@@ -1272,21 +1383,21 @@
                             <h5 class="modal-title fw-bold">Form Data Guru</h5>
                             <button type="button" class="btn-close" onclick="hideModalSafe('guruModal')"></button>
                         </div>
-                        <form id="guru-form" onsubmit="saveGuru(event)">
+                        <form id="guru-form" onsubmit="saveGuru(event)" novalidate>
                             <div class="modal-body">
                                 <input type="hidden" id="guru-idx">
                                 <div class="row g-3">
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">NIP</label>
-                                        <input type="text" id="guru-nip" class="form-control" required>
+                                        <input type="text" id="guru-nip" class="form-control">
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">Nama Lengkap & Gelar</label>
-                                        <input type="text" id="guru-nama" class="form-control" required>
+                                        <input type="text" id="guru-nama" class="form-control">
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">Kategori</label>
-                                        <select id="guru-mapel" class="form-select" required>
+                                        <select id="guru-mapel" class="form-select">
                                             <option value="Guru Kelas">Guru Kelas</option>
                                             <option value="Guru Pendidikan Jasmani Olahraga dan Kesehatan">Guru Pendidikan Jasmani Olahraga dan Kesehatan</option>
                                             <option value="Guru Pendidikan Agama Islam">Guru Pendidikan Agama Islam</option>
@@ -1296,15 +1407,15 @@
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">No HP</label>
-                                        <input type="text" id="guru-hp" class="form-control" required>
+                                        <input type="text" id="guru-hp" class="form-control">
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">Email</label>
-                                        <input type="email" id="guru-email" class="form-control" required>
+                                        <input type="email" id="guru-email" class="form-control">
                                     </div>
                                     <div class="col-md-12">
                                         <label class="form-label fw-semibold">Status</label>
-                                        <select id="guru-status" class="form-select" required>
+                                        <select id="guru-status" class="form-select">
                                             <option value="PNS">PNS</option>
                                             <option value="PPPK">PPPK</option>
                                             <option value="Honor">Honor</option>
@@ -1325,7 +1436,8 @@
         function generateGuruAccount(index) {
             const g = db.Guru[index];
             if (!g) return;
-            const defaultPassword = g.NIP.substring(g.NIP.length - 6) || "guru123";
+            const nipStr = String(g.NIP || "");
+            const defaultPassword = nipStr.length >= 6 ? nipStr.substring(nipStr.length - 6) : (nipStr || "guru123");
 
             Swal.fire({
                 title: 'Buat Akun Guru',
@@ -1339,7 +1451,7 @@
                     const pass = result.value;
                     const newUser = { Username: g.NIP, Password: pass + "_hashed", Nama: g.Nama, Role: "Guru" };
                     if (!db.User) db.User = [];
-                    const idx = db.User.findIndex(u => u.Username === g.NIP);
+                    const idx = db.User.findIndex(u => String(u.Username).trim() === String(g.NIP).trim());
                     if (idx !== -1) db.User[idx] = newUser; else db.User.push(newUser);
                     saveDB("User", newUser, "Username", g.NIP);
                     Swal.fire('Berhasil', 'Akun login dibuat.', 'success');
@@ -1367,16 +1479,20 @@
 
         function deleteGuru(idx) {
             const g = db.Guru[idx];
+            if (!g) return;
             Swal.fire({
                 title: 'Hapus Guru?',
+                text: `Hapus data ${g.Nama}?`,
                 icon: 'warning',
                 showCancelButton: true,
                 confirmButtonColor: '#ef4444',
-                confirmButtonText: 'Ya'
+                confirmButtonText: 'Ya',
+                cancelButtonText: 'Batal'
             }).then((result) => {
                 if (result.isConfirmed) {
                     db.Guru.splice(idx, 1);
                     deleteDB("Guru", "NIP", g.NIP);
+                    Swal.fire('Terhapus!', '', 'success');
                     switchView('guru');
                 }
             });
@@ -1418,15 +1534,18 @@
                 <div class="modal-dialog">
                     <div class="modal-content text-dark">
                         <div class="modal-header"><h5 class="modal-title fw-bold">Form Mapel</h5><button type="button" class="btn-close" onclick="hideModalSafe('mapelModal')"></button></div>
-                        <form id="mapel-form" onsubmit="saveMapel(event)">
+                        <form id="mapel-form" onsubmit="saveMapel(event)" novalidate>
                             <div class="modal-body">
                                 <input type="hidden" id="mapel-idx">
-                                <div class="mb-3"><label class="form-label">Kode Mapel</label><input type="text" id="mapel-kode" class="form-control" required></div>
-                                <div class="mb-3"><label class="form-label">Nama Mapel</label><input type="text" id="mapel-nama" class="form-control" required></div>
-                                <div class="mb-3"><label class="form-label">Kelas</label><select id="mapel-kelas" class="form-select" required>${optionsKelas}</select></div>
-                                <div class="mb-3"><label class="form-label">Guru Pengampu</label><select id="mapel-guru" class="form-select" required>${optionsGuru}</select></div>
+                                <div class="mb-3"><label class="form-label">Kode Mapel</label><input type="text" id="mapel-kode" class="form-control"></div>
+                                <div class="mb-3"><label class="form-label">Nama Mapel</label><input type="text" id="mapel-nama" class="form-control"></div>
+                                <div class="mb-3"><label class="form-label">Kelas</label><select id="mapel-kelas" class="form-select">${optionsKelas || '<option value="">-- Belum Ada Kelas --</option>'}</select></div>
+                                <div class="mb-3"><label class="form-label">Guru Pengampu</label><select id="mapel-guru" class="form-select">${optionsGuru || '<option value="">-- Belum Ada Guru --</option>'}</select></div>
                             </div>
-                            <div class="modal-footer"><button type="submit" class="btn btn-primary btn-sm">Simpan</button></div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="hideModalSafe('mapelModal')">Tutup</button>
+                                <button type="submit" class="btn btn-primary btn-sm" style="background-color: var(--primary-color); border:none;">Simpan</button>
+                            </div>
                         </form>
                     </div>
                 </div>
@@ -1450,9 +1569,23 @@
 
         function deleteMapel(idx) {
             const m = db.MataPelajaran[idx];
-            db.MataPelajaran.splice(idx, 1);
-            deleteDB("MataPelajaran", "KodeMapel", m.KodeMapel);
-            switchView('mapel');
+            if (!m) return;
+            Swal.fire({
+                title: 'Hapus Mata Pelajaran?',
+                text: `Hapus mapel ${m.NamaMataPelajaran} (${m.Kelas})?`,
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonColor: '#ef4444',
+                confirmButtonText: 'Ya, Hapus',
+                cancelButtonText: 'Batal'
+            }).then((result) => {
+                if (result.isConfirmed) {
+                    db.MataPelajaran.splice(idx, 1);
+                    deleteDB("MataPelajaran", "KodeMapel", m.KodeMapel);
+                    Swal.fire('Terhapus!', '', 'success');
+                    switchView('mapel');
+                }
+            });
         }
 
         function getKelasHTML() {
@@ -1487,14 +1620,17 @@
                 <div class="modal-dialog">
                     <div class="modal-content text-dark">
                         <div class="modal-header"><h5 class="modal-title fw-bold">Form Kelas</h5><button type="button" class="btn-close" onclick="hideModalSafe('kelasModal')"></button></div>
-                        <form id="kelas-form" onsubmit="saveKelas(event)">
+                        <form id="kelas-form" onsubmit="saveKelas(event)" novalidate>
                             <div class="modal-body">
                                 <input type="hidden" id="kelas-idx">
-                                <div class="mb-3"><label class="form-label">Kode Kelas</label><input type="text" id="kelas-kode" class="form-control" required></div>
-                                <div class="mb-3"><label class="form-label">Nama Rombel</label><input type="text" id="kelas-nama" class="form-control" required></div>
-                                <div class="mb-3"><label class="form-label">Wali Kelas</label><select id="kelas-wali" class="form-select" required>${optionGuru}</select></div>
+                                <div class="mb-3"><label class="form-label">Kode Kelas</label><input type="text" id="kelas-kode" class="form-control"></div>
+                                <div class="mb-3"><label class="form-label">Nama Rombel</label><input type="text" id="kelas-nama" class="form-control"></div>
+                                <div class="mb-3"><label class="form-label">Wali Kelas</label><select id="kelas-wali" class="form-select">${optionGuru || '<option value="">-- Belum Ada Guru --</option>'}</select></div>
                             </div>
-                            <div class="modal-footer"><button type="submit" class="btn btn-primary btn-sm">Simpan</button></div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="hideModalSafe('kelasModal')">Tutup</button>
+                                <button type="submit" class="btn btn-primary btn-sm" style="background-color: var(--primary-color); border:none;">Simpan</button>
+                            </div>
                         </form>
                     </div>
                 </div>
@@ -1517,20 +1653,35 @@
 
         function deleteKelas(idx) {
             const k = db.Kelas[idx];
-            db.Kelas.splice(idx, 1);
-            deleteDB("Kelas", "KodeKelas", k.KodeKelas);
-            switchView('kelas');
+            if (!k) return;
+            Swal.fire({
+                title: 'Hapus Kelas?',
+                text: `Hapus kelas ${k.KodeKelas} (${k.NamaRombel})?`,
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonColor: '#ef4444',
+                confirmButtonText: 'Ya, Hapus',
+                cancelButtonText: 'Batal'
+            }).then((result) => {
+                if (result.isConfirmed) {
+                    db.Kelas.splice(idx, 1);
+                    deleteDB("Kelas", "KodeKelas", k.KodeKelas);
+                    Swal.fire('Terhapus!', '', 'success');
+                    switchView('kelas');
+                }
+            });
         }
 
         function getJurnalHTML() {
             const isGuru = State.currentUser && State.currentUser.role === 'Guru';
             const teacherName = State.currentUser ? State.currentUser.nama : "";
+            const teacherNameLower = String(teacherName || "").trim().toLowerCase();
             const allowedClasses = getAllowedClasses();
-            let optionsGuru = db.Guru ? db.Guru.map(g => `<option value="${g.Nama}">${g.Nama}</option>`).join('') : '';
+            let optionsGuru = db.Guru && db.Guru.length > 0 ? db.Guru.map(g => `<option value="${g.Nama}">${g.Nama}</option>`).join('') : `<option value="${teacherName || 'Administrator'}">${teacherName || 'Administrator'}</option>`;
             if (isGuru) optionsGuru = `<option value="${teacherName}">${teacherName}</option>`;
             const optionsKelas = db.Kelas ? db.Kelas.filter(k => !isGuru || allowedClasses.includes(k.KodeKelas)).map(k => `<option value="${k.KodeKelas}">${k.KodeKelas}</option>`).join('') : '';
             let jurnalArr = db.JurnalMengajar || [];
-            if (isGuru) jurnalArr = jurnalArr.filter(j => j.Guru === teacherName);
+            if (isGuru) jurnalArr = jurnalArr.filter(j => String(j.Guru || "").trim().toLowerCase() === teacherNameLower);
 
             return `
             <div class="d-flex justify-content-between align-items-center mb-4">
@@ -1542,7 +1693,9 @@
                     <table class="table table-striped align-middle w-100" id="jurnal-table">
                         <thead class="table-dark"><tr><th>Tanggal</th><th>Guru</th><th>Kelas</th><th>Mapel</th><th>Materi</th><th class="text-center">Aksi</th></tr></thead>
                         <tbody>
-                            ${jurnalArr.map((j, index) => `
+                            ${jurnalArr.map((j) => {
+                                const realIdx = db.JurnalMengajar.indexOf(j);
+                                return `
                             <tr>
                                 <td><strong>${j.Tanggal}</strong></td>
                                 <td>${j.Guru}</td>
@@ -1550,10 +1703,11 @@
                                 <td>${j.MataPelajaran}</td>
                                 <td>${j.Materi}</td>
                                 <td class="text-center">
-                                    <button class="btn btn-sm btn-outline-primary" onclick="editJurnal(${index})"><i class="fa-regular fa-pen-to-square"></i></button>
-                                    <button class="btn btn-sm btn-outline-danger" onclick="deleteJurnal(${index})"><i class="fa-solid fa-trash"></i></button>
+                                    <button class="btn btn-sm btn-outline-primary" onclick="editJurnal(${realIdx})"><i class="fa-regular fa-pen-to-square"></i></button>
+                                    <button class="btn btn-sm btn-outline-danger" onclick="deleteJurnal(${realIdx})"><i class="fa-solid fa-trash"></i></button>
                                 </td>
-                            </tr>`).join('')}
+                            </tr>`;
+                            }).join('')}
                         </tbody>
                     </table>
                 </div>
@@ -1563,47 +1717,75 @@
                 <div class="modal-dialog modal-lg">
                     <div class="modal-content text-dark">
                         <div class="modal-header"><h5 class="modal-title fw-bold">Form Jurnal</h5><button type="button" class="btn-close" onclick="hideModalSafe('jurnalModal')"></button></div>
-                        <form id="jurnal-form" onsubmit="saveJurnal(event)">
+                        <form id="jurnal-form" onsubmit="saveJurnal(event); return false;" novalidate>
                             <div class="modal-body">
+                                <div id="jurnal-form-alert" class="alert alert-warning py-2 small d-none mb-3"></div>
                                 <input type="hidden" id="jurnal-idx">
                                 <div class="row g-3">
-                                    <div class="col-md-6"><label class="form-label">Tanggal</label><input type="date" id="jurnal-tgl" class="form-control" required value="${getLocalDateString()}"></div>
-                                    <div class="col-md-6"><label class="form-label">Guru</label><select id="jurnal-guru" class="form-select" required>${optionsGuru}</select></div>
-                                    <div class="col-md-4"><label class="form-label">Kelas</label><select id="jurnal-kelas" class="form-select" required onchange="filterMapelDropdownByKelas('jurnal-kelas', 'jurnal-mapel')"><option value="">Pilih</option>${optionsKelas}</select></div>
-                                    <div class="col-md-4"><label class="form-label">Mapel</label><select id="jurnal-mapel" class="form-select" required><option value="">Pilih Kelas Dahulu</option></select></div>
-                                    <div class="col-md-4"><label class="form-label">Jam Ke</label><input type="text" id="jurnal-jam" class="form-control" required placeholder="1-2"></div>
-                                    <div class="col-md-12"><label class="form-label">Materi</label><input type="text" id="jurnal-materi" class="form-control" required></div>
-                                    <div class="col-md-12"><label class="form-label">Tujuan Pembelajaran</label><textarea id="jurnal-tujuan" class="form-control" rows="2" required></textarea></div>
-                                    <div class="col-md-12"><label class="form-label">Kegiatan</label><textarea id="jurnal-kegiatan" class="form-control" rows="2" required></textarea></div>
-                                    <div class="col-md-6"><label class="form-label">Refleksi</label><textarea id="jurnal-refleksi" class="form-control" rows="2" required></textarea></div>
+                                    <div class="col-md-6"><label class="form-label">Tanggal</label><input type="date" id="jurnal-tgl" class="form-control" value="${getLocalDateString()}"></div>
+                                    <div class="col-md-6"><label class="form-label">Guru</label><select id="jurnal-guru" class="form-select">${optionsGuru}</select></div>
+                                    <div class="col-md-4"><label class="form-label">Kelas</label><select id="jurnal-kelas" class="form-select" onchange="filterMapelDropdownByKelas('jurnal-kelas', 'jurnal-mapel')"><option value="">Pilih</option>${optionsKelas}</select></div>
+                                    <div class="col-md-4"><label class="form-label">Mapel</label><select id="jurnal-mapel" class="form-select"><option value="">Pilih Kelas Dahulu</option></select></div>
+                                    <div class="col-md-4"><label class="form-label">Jam Ke</label><input type="text" id="jurnal-jam" class="form-control" placeholder="1-2"></div>
+                                    <div class="col-md-12"><label class="form-label">Materi</label><input type="text" id="jurnal-materi" class="form-control"></div>
+                                    <div class="col-md-12"><label class="form-label">Tujuan Pembelajaran</label><textarea id="jurnal-tujuan" class="form-control" rows="2"></textarea></div>
+                                    <div class="col-md-12"><label class="form-label">Kegiatan</label><textarea id="jurnal-kegiatan" class="form-control" rows="2"></textarea></div>
+                                    <div class="col-md-6"><label class="form-label">Refleksi</label><textarea id="jurnal-refleksi" class="form-control" rows="2"></textarea></div>
                                     <div class="col-md-6"><label class="form-label">Catatan</label><textarea id="jurnal-catatan" class="form-control" rows="2"></textarea></div>
                                 </div>
                             </div>
-                            <div class="modal-footer"><button type="submit" class="btn btn-primary btn-sm">Simpan</button></div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="hideModalSafe('jurnalModal')">Tutup</button>
+                                <button type="button" id="btn-simpan-jurnal" class="btn btn-primary btn-sm" onclick="saveJurnal(event)" style="background-color: var(--primary-color); border:none;">Simpan</button>
+                            </div>
                         </form>
                     </div>
                 </div>
             </div>`;
         }
 
+        function ensureSelectOption(selectEl, value) {
+            if (!selectEl || !value) return;
+            const exists = Array.from(selectEl.options).some(opt => opt.value === value);
+            if (!exists) {
+                const opt = document.createElement("option");
+                opt.value = value;
+                opt.textContent = value;
+                selectEl.appendChild(opt);
+            }
+            selectEl.value = value;
+        }
+
         function showJurnalModal(idx = "") {
+            window._isSavingJurnal = false;
+            const alertBox = document.getElementById("jurnal-form-alert");
+            if (alertBox) {
+                alertBox.classList.add("d-none");
+                alertBox.innerHTML = "";
+            }
             document.getElementById("jurnal-form").reset();
             document.getElementById("jurnal-idx").value = idx;
+            const guruSelect = document.getElementById("jurnal-guru");
             const kelasSelect = document.getElementById("jurnal-kelas");
             const mapelSelect = document.getElementById("jurnal-mapel");
-            if (idx !== "") {
-                const j = db.JurnalMengajar[idx];
-                document.getElementById("jurnal-tgl").value = j.Tanggal;
-                document.getElementById("jurnal-guru").value = j.Guru;
-                kelasSelect.value = j.Kelas;
+            if (idx !== "" && db.JurnalMengajar && db.JurnalMengajar[Number(idx)]) {
+                const j = db.JurnalMengajar[Number(idx)];
+                document.getElementById("jurnal-tgl").value = j.Tanggal || getLocalDateString();
+                ensureSelectOption(guruSelect, j.Guru);
+                ensureSelectOption(kelasSelect, j.Kelas);
                 filterMapelDropdownByKelas('jurnal-kelas', 'jurnal-mapel');
-                mapelSelect.value = j.MataPelajaran;
-                document.getElementById("jurnal-jam").value = j.Jam;
-                document.getElementById("jurnal-materi").value = j.Materi;
-                document.getElementById("jurnal-tujuan").value = j.TujuanPembelajaran;
-                document.getElementById("jurnal-kegiatan").value = j.Kegiatan;
-                document.getElementById("jurnal-refleksi").value = j.Refleksi;
-                document.getElementById("jurnal-catatan").value = j.Catatan;
+                ensureSelectOption(mapelSelect, j.MataPelajaran);
+                document.getElementById("jurnal-jam").value = j.Jam || "";
+                document.getElementById("jurnal-materi").value = j.Materi || "";
+                document.getElementById("jurnal-tujuan").value = j.TujuanPembelajaran || "";
+                document.getElementById("jurnal-kegiatan").value = j.Kegiatan || "";
+                document.getElementById("jurnal-refleksi").value = j.Refleksi || "";
+                document.getElementById("jurnal-catatan").value = j.Catatan || "";
+            } else {
+                document.getElementById("jurnal-tgl").value = getLocalDateString();
+                if (mapelSelect) {
+                    mapelSelect.innerHTML = '<option value="">Pilih Kelas Dahulu</option>';
+                }
             }
             showModalSafe('jurnalModal');
         }
@@ -1612,32 +1794,150 @@
 
         function deleteJurnal(idx) {
             const j = db.JurnalMengajar[idx];
-            db.JurnalMengajar.splice(idx, 1);
-            deleteDB("JurnalMengajar", "ID", j.ID);
-            switchView('jurnal');
+            if (!j) return;
+            Swal.fire({
+                title: 'Hapus Jurnal?',
+                text: `Hapus jurnal materi "${j.Materi}"?`,
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonColor: '#ef4444',
+                confirmButtonText: 'Ya, Hapus',
+                cancelButtonText: 'Batal'
+            }).then((result) => {
+                if (result.isConfirmed) {
+                    db.JurnalMengajar.splice(idx, 1);
+                    deleteDB("JurnalMengajar", "ID", j.ID);
+                    Swal.fire('Terhapus!', '', 'success');
+                    switchView('jurnal');
+                }
+            });
         }
 
-        function saveJurnal(event) {
-            event.preventDefault();
-            const idx = document.getElementById("jurnal-idx").value;
-            const dataJurnal = {
-                ID: idx !== "" ? db.JurnalMengajar[idx].ID : "J" + Date.now(),
-                Tanggal: document.getElementById("jurnal-tgl").value,
-                Guru: document.getElementById("jurnal-guru").value,
-                Kelas: document.getElementById("jurnal-kelas").value,
-                MataPelajaran: document.getElementById("jurnal-mapel").value,
-                Jam: document.getElementById("jurnal-jam").value,
-                Materi: document.getElementById("jurnal-materi").value,
-                TujuanPembelajaran: document.getElementById("jurnal-tujuan").value,
-                Kegiatan: document.getElementById("jurnal-kegiatan").value,
-                Refleksi: document.getElementById("jurnal-refleksi").value,
-                Catatan: document.getElementById("jurnal-catatan").value
-            };
-            if (!db.JurnalMengajar) db.JurnalMengajar = [];
-            if (idx === "") db.JurnalMengajar.push(dataJurnal); else db.JurnalMengajar[idx] = dataJurnal;
-            saveDB("JurnalMengajar", dataJurnal, "ID", dataJurnal.ID);
-            hideModalSafe('jurnalModal');
-            switchView('jurnal');
+        async function saveJurnal(event) {
+            if (event && typeof event.preventDefault === 'function') {
+                event.preventDefault();
+            }
+            if (window._isSavingJurnal) return;
+
+            const alertBox = document.getElementById("jurnal-form-alert");
+            if (alertBox) {
+                alertBox.classList.add("d-none");
+                alertBox.innerHTML = "";
+            }
+
+            try {
+                const tglEl = document.getElementById("jurnal-tgl");
+                const guruEl = document.getElementById("jurnal-guru");
+                const kelasEl = document.getElementById("jurnal-kelas");
+                const mapelEl = document.getElementById("jurnal-mapel");
+                const jamEl = document.getElementById("jurnal-jam");
+                const materiEl = document.getElementById("jurnal-materi");
+                const tujuanEl = document.getElementById("jurnal-tujuan");
+                const kegiatanEl = document.getElementById("jurnal-kegiatan");
+                const refleksiEl = document.getElementById("jurnal-refleksi");
+                const catatanEl = document.getElementById("jurnal-catatan");
+
+                const missing = [];
+                let firstMissingEl = null;
+                [
+                    { el: tglEl, label: 'Tanggal' },
+                    { el: kelasEl, label: 'Kelas' },
+                    { el: mapelEl, label: 'Mapel' },
+                    { el: materiEl, label: 'Materi' }
+                ].forEach(item => {
+                    const val = item.el ? String(item.el.value || "").trim() : "";
+                    if (!val) {
+                        missing.push(item.label);
+                        if (!firstMissingEl && item.el) firstMissingEl = item.el;
+                    }
+                });
+
+                if (missing.length > 0) {
+                    if (alertBox) {
+                        alertBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation me-1"></i> Mohon lengkapi kolom wajib: <strong>${missing.join(', ')}</strong>`;
+                        alertBox.classList.remove("d-none");
+                    }
+                    if (firstMissingEl) firstMissingEl.focus();
+                    return;
+                }
+
+                window._isSavingJurnal = true;
+
+                const idx = document.getElementById("jurnal-idx").value;
+                const existingRow = (idx !== "" && db.JurnalMengajar) ? db.JurnalMengajar[Number(idx)] : null;
+                const guruVal = (guruEl && guruEl.value) ? guruEl.value : (State.currentUser ? State.currentUser.nama : "Guru");
+
+                const dataJurnal = {
+                    ID: existingRow ? existingRow.ID : "J" + Date.now(),
+                    Tanggal: tglEl.value,
+                    Guru: guruVal,
+                    Kelas: kelasEl.value,
+                    MataPelajaran: mapelEl.value,
+                    Jam: jamEl ? jamEl.value.trim() : "",
+                    Materi: materiEl.value.trim(),
+                    TujuanPembelajaran: tujuanEl ? tujuanEl.value.trim() : "",
+                    Kegiatan: kegiatanEl ? kegiatanEl.value.trim() : "",
+                    Refleksi: refleksiEl ? refleksiEl.value.trim() : "",
+                    Catatan: catatanEl ? catatanEl.value.trim() : ""
+                };
+
+                if (!db.JurnalMengajar) db.JurnalMengajar = [];
+                if (idx === "" || !existingRow) {
+                    db.JurnalMengajar.push(dataJurnal);
+                } else {
+                    db.JurnalMengajar[Number(idx)] = dataJurnal;
+                }
+                window.db = db;
+                saveLocalDBSafe(db);
+
+                hideModalSafe('jurnalModal');
+                showLoader("Menyimpan Jurnal...");
+
+                let syncSuccess = false;
+                try {
+                    const timeoutPromise = new Promise(resolve => setTimeout(() => resolve({ success: false, timeout: true }), 15000));
+                    const res = await Promise.race([
+                        fetchAPI({
+                            action: 'saveRecord',
+                            sheetName: 'JurnalMengajar',
+                            data: dataJurnal,
+                            keyColumn: 'ID',
+                            keyValue: dataJurnal.ID
+                        }),
+                        timeoutPromise
+                    ]);
+                    if (res && res.success) {
+                        syncSuccess = true;
+                    }
+                } catch (err) {
+                    console.error("Sinkronisasi JurnalMengajar gagal:", err);
+                }
+
+                hideLoader();
+                await switchView('jurnal');
+
+                if (syncSuccess) {
+                    Swal.fire({
+                        icon: 'success',
+                        title: 'Tersimpan!',
+                        text: 'Data jurnal mengajar berhasil disimpan ke database.',
+                        confirmButtonColor: '#059669'
+                    });
+                } else {
+                    Swal.fire({
+                        icon: 'warning',
+                        title: 'Tersimpan Lokal',
+                        text: 'Jurnal tersimpan di perangkat ini, namun gagal tersinkron ke server. Periksa koneksi internet Anda.',
+                        confirmButtonColor: '#f59e0b'
+                    });
+                }
+            } catch (err) {
+                console.error("Error saat menyimpan jurnal:", err);
+                hideLoader();
+                Swal.fire('Gagal Menyimpan', 'Terjadi kendala saat menyimpan jurnal: ' + err.message, 'error');
+            } finally {
+                window._isSavingJurnal = false;
+            }
         }
 
         function getAbsensiHTML() {
@@ -1645,15 +1945,15 @@
             const allowedClasses = getAllowedClasses();
             const optionsKelas = db.Kelas ? db.Kelas.filter(k => !isGuru || allowedClasses.includes(k.KodeKelas)).map(k => `<option value="${k.KodeKelas}">${k.KodeKelas}</option>`).join('') : '';
             
-            // Batasi pilihan Mata Pelajaran secara presisi sesuai akun guru yang sedang login
             let allowedMapelArr = getAllowedMapel();
-            if (isGuru && allowedMapelArr.length > 0) {
-                // Jika guru ybs juga mengampu sebagai guru kelas, masukkan opsi Guru Kelas
-                const teacherObj = db.Guru ? db.Guru.find(g => String(g.Nama).trim() === String(State.currentUser.nama).trim()) : null;
-                if (teacherObj && teacherObj.MataPelajaran && teacherObj.MataPelajaran.toLowerCase().includes('kelas')) {
+            if (isGuru) {
+                const teacherNameLower = String(State.currentUser.nama || "").trim().toLowerCase();
+                const teacherObj = db.Guru ? db.Guru.find(g => String(g.Nama || "").trim().toLowerCase() === teacherNameLower) : null;
+                const isWaliKelas = db.Kelas && db.Kelas.some(k => String(k.WaliKelas || "").trim().toLowerCase() === teacherNameLower);
+                if (isWaliKelas || (teacherObj && teacherObj.MataPelajaran && teacherObj.MataPelajaran.toLowerCase().includes('kelas'))) {
                     allowedMapelArr.unshift("Guru Kelas");
                 }
-            } else if (!isGuru) {
+            } else {
                 allowedMapelArr = ["Guru Kelas", "Pendidikan Jasmani Olahraga dan Kesehatan", "Pendidikan Agama Islam", "Pendidikan Agama Kristen", "Pendidikan Bahasa Inggris"];
             }
             const uniqueMapel = [...new Set(allowedMapelArr)];
@@ -1768,7 +2068,6 @@
                 return;
             }
 
-            // Perbaikan Mutlak: Ambil data presensi yang cocok dengan Tanggal, Kelas, DAN Mata Pelajaran secara presisi
             const existingAbsen = (db.Absensi || []).filter(a => 
                 String(a.Tanggal) === String(tgl) && 
                 String(a.Kelas) === String(kelas) && 
@@ -1807,7 +2106,7 @@
                             </div>
                         </td>
                         <td>
-                            <input type="text" class="form-control form-control-sm" value="${s.Keterangan}" placeholder="Keterangan (opsional)..." onchange="window.activeAbsenSiswa[${idx}].Keterangan=this.value">
+                            <input type="text" class="form-control form-control-sm" value="${s.Keterangan}" placeholder="Keterangan (opsional)..." oninput="window.activeAbsenSiswa[${idx}].Keterangan=this.value">
                         </td>
                     </tr>`).join('');
             }
@@ -1817,6 +2116,10 @@
         function showRekapBulanan() {
             const kelas = document.getElementById("absen-kelas").value;
             const mapel = document.getElementById("absen-mapel").value || "Guru Kelas";
+            if (!kelas) {
+                Swal.fire('Peringatan', 'Silakan pilih Kelas terlebih dahulu sebelum menampilkan rekap bulanan.', 'warning');
+                return;
+            }
             const bulan = parseInt(document.getElementById("rekap-select-bulan").value);
             const tahun = parseInt(document.getElementById("rekap-select-tahun").value);
             const namaBulan = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"][bulan];
@@ -1825,7 +2128,6 @@
             const isGuruKelas = mapel === "Guru Kelas" || mapel === "";
             const modalTitle = isGuruKelas ? "Rekap Presensi Bulanan (Guru Kelas)" : `Rekap Presensi Bulanan Mata Pelajaran (${mapel})`;
 
-            // Ambil data absensi nyata dari database yang cocok dengan kelas & mapel
             const allAbsen = db.Absensi || [];
             const filteredAbsen = allAbsen.filter(a => {
                 if (a.Kelas !== kelas) return false;
@@ -1863,7 +2165,6 @@
                             cells += `<td class="text-center p-1" style="font-size:11px; background:#fce8e6; color:#c53929;">L</td>`;
                             continue;
                         }
-                        // Cari format tanggal YYYY-MM-DD
                         const formattedDay = String(d).padStart(2, '0');
                         const formattedMonth = String(bulan + 1).padStart(2, '0');
                         const targetDateStr = `${tahun}-${formattedMonth}-${formattedDay}`;
@@ -1886,17 +2187,15 @@
                     return `<tr><td class="text-center">${idx+1}</td><td><strong>${s.Nama}</strong><br><small>NIS: ${s.NIS}</small></td>${cells}<td class="text-success fw-bold">${countH}</td><td class="text-primary fw-bold">${countI}</td><td class="text-warning fw-bold">${countS}</td><td class="text-danger fw-bold">${countA}</td><td class="bg-info text-white fw-bold">${persentase}%</td></tr>`;
                 }).join('');
             } else {
-                // Untuk Guru Mapel, kelompokkan per pertemuan unik (tanggal urut) yang ada di database
                 let uniqueDates = [...new Set(filteredAbsen.map(a => a.Tanggal))].sort();
                 if (uniqueDates.length === 0) {
-                    uniqueDates = ["-"]; // Default jika belum ada pertemuan
+                    uniqueDates = ["-"];
                 }
 
                 let headerPertemuanHtml = '';
                 uniqueDates.forEach((ud, pIdx) => {
                     let displayDate = "-";
                     if (ud !== '-') {
-                        // Memecah string tanggal YYYY-MM-DD secara presisi tanpa pergeseran zona waktu
                         const parts = ud.split('-');
                         if (parts.length === 3) {
                             displayDate = `${parts[2]}/${parts[1]}`;
@@ -1947,14 +2246,12 @@
             const nipKepsek = db.Pengaturan ? db.Pengaturan.NIPKepsek : '197503122005012001';
             const currentDateStr = new Date().toLocaleDateString('id-ID', {day: 'numeric', month: 'long', year: 'numeric'});
 
-            // Tentukan penandatangan sebelah kanan berdasarkan login atau mapel yang dipilih
             let rightSignTitle = `Wali Kelas ${kelas || ''}`;
             let rightSignName = "( .................................................... )";
             let rightSignNip = "NIP. ...............................................";
 
             if (State.currentUser && State.currentUser.role === 'Guru') {
                 const loggedInTeacherName = State.currentUser.nama;
-                // Cek apakah guru yang login adalah guru mapel khusus atau wali kelas
                 if (!isGuruKelas) {
                     rightSignTitle = `Guru ${mapel}`;
                 } else {
@@ -1962,7 +2259,6 @@
                 }
                 rightSignName = `<strong>${loggedInTeacherName}</strong>`;
                 
-                // Cari NIP guru yang sedang login dari database Guru
                 if (db.Guru) {
                     const foundGuru = db.Guru.find(g => String(g.Nama).trim().toLowerCase() === String(loggedInTeacherName).trim().toLowerCase());
                     if (foundGuru && foundGuru.NIP) {
@@ -1970,7 +2266,6 @@
                     }
                 }
             } else if (!isGuruKelas) {
-                // Jika admin membuka rekap mapel
                 rightSignTitle = `Guru ${mapel}`;
             }
 
@@ -2045,13 +2340,17 @@
             const kelas = document.getElementById("absen-kelas").value;
             const mapel = document.getElementById("absen-mapel").value;
 
+            if (!window.activeAbsenSiswa || window.activeAbsenSiswa.length === 0) {
+                Swal.fire('Peringatan', 'Belum ada daftar siswa yang dimuat untuk disimpan.', 'warning');
+                return;
+            }
+
             if (!db.Absensi) db.Absensi = [];
             
             showLoader("Menyimpan Presensi...");
             
             let batchData = [];
             window.activeAbsenSiswa.forEach(s => {
-                // Kunci ID unik berbasis Tanggal + Kelas + Mapel + NIS agar tidak saling menimpa
                 const recordID = "A_" + tgl + "_" + kelas + "_" + mapel + "_" + s.NIS;
                 const rec = { ID: recordID, Tanggal: tgl, Kelas: kelas, MataPelajaran: mapel, NIS: s.NIS, Nama: s.Nama, Status: s.Status, Keterangan: s.Keterangan };
                 
@@ -2064,20 +2363,23 @@
                 batchData.push(rec);
             });
 
-            // Kirim SEMUA data sekaligus dalam 1 paket (Batch System) -> Jauh lebih cepat!
             fetchAPI({
                 action: 'saveBatchRecords',
                 sheetName: 'Absensi',
                 dataArray: batchData,
                 keyColumn: 'ID'
-            }).then(() => {
+            }).then((res) => {
                 hideLoader();
-                localStorage.setItem("sias_db", JSON.stringify(db));
-                Swal.fire('Tersimpan!', 'Seluruh data presensi kelas berhasil disimpan tanpa ada yang hilang.', 'success');
+                saveLocalDBSafe(db);
+                if (res && res.success) {
+                    Swal.fire('Tersimpan!', 'Seluruh data presensi kelas berhasil disimpan ke database tanpa ada yang hilang.', 'success');
+                } else {
+                    Swal.fire('Tersimpan Lokal', 'Data presensi tersimpan di perangkat, namun gagal terkirim ke server. Periksa koneksi internet Anda.', 'warning');
+                }
             }).catch(err => {
                 hideLoader();
-                localStorage.setItem("sias_db", JSON.stringify(db));
-                Swal.fire('Tersimpan Lokal!', 'Data presensi tersimpan di perangkat.', 'success');
+                saveLocalDBSafe(db);
+                Swal.fire('Tersimpan Lokal', 'Data presensi tersimpan di perangkat, namun gagal terkirim ke server.', 'warning');
             });
         }
 
@@ -2283,6 +2585,11 @@
             const mapel = document.getElementById("nilai-mapel").value;
             const sem = document.getElementById("nilai-semester").value;
 
+            if (!window.activeNilaiSiswa || window.activeNilaiSiswa.length === 0) {
+                Swal.fire('Peringatan', 'Belum ada daftar nilai siswa yang dimuat untuk disimpan.', 'warning');
+                return;
+            }
+
             if (!db.Nilai) db.Nilai = [];
             
             showLoader("Menyimpan Nilai...");
@@ -2319,20 +2626,23 @@
                 batchData.push(rec);
             });
 
-            // Kirim SEMUA data nilai sekaligus dalam 1 paket (Batch System)
             fetchAPI({
                 action: 'saveBatchRecords',
                 sheetName: 'Nilai',
                 dataArray: batchData,
                 keyColumn: 'ID'
-            }).then(() => {
+            }).then((res) => {
                 hideLoader();
-                localStorage.setItem("sias_db", JSON.stringify(db));
-                Swal.fire('Tersimpan!', 'Seluruh nilai akademik berhasil disimpan ke database dengan utuh.', 'success');
+                saveLocalDBSafe(db);
+                if (res && res.success) {
+                    Swal.fire('Tersimpan!', 'Seluruh nilai akademik berhasil disimpan ke database dengan utuh.', 'success');
+                } else {
+                    Swal.fire('Tersimpan Lokal', 'Data nilai tersimpan di perangkat, namun gagal terkirim ke server. Periksa koneksi internet Anda.', 'warning');
+                }
             }).catch(err => {
                 hideLoader();
-                localStorage.setItem("sias_db", JSON.stringify(db));
-                Swal.fire('Tersimpan Lokal!', 'Data nilai tersimpan di perangkat lokal.', 'success');
+                saveLocalDBSafe(db);
+                Swal.fire('Tersimpan Lokal', 'Data nilai tersimpan di perangkat lokal, namun gagal terkirim ke server.', 'warning');
             });
         }
 
@@ -2402,7 +2712,7 @@
         function getCetakJurnalHTML() {
             const isGuru = State.currentUser && State.currentUser.role === 'Guru';
             const teacherName = State.currentUser ? State.currentUser.nama : "";
-            const optionsGuru = db.Guru ? db.Guru.filter(g => !isGuru || g.Nama === teacherName).map(g => `<option value="${g.Nama}">${g.Nama}</option>`).join('') : '';
+            const optionsGuru = db.Guru ? db.Guru.filter(g => !isGuru || String(g.Nama || "").trim().toLowerCase() === String(teacherName || "").trim().toLowerCase()).map(g => `<option value="${g.Nama}">${g.Nama}</option>`).join('') : '';
 
             return `
             <div class="d-flex justify-content-between align-items-center mb-4 no-print">
@@ -2487,11 +2797,15 @@
             const guru = document.getElementById("cetak-guru").value;
             const start = document.getElementById("cetak-tgl-mulai").value;
             const end = document.getElementById("cetak-tgl-selesai").value;
+            if (!start || !end) {
+                Swal.fire('Peringatan', 'Silakan pilih Tanggal Mulai dan Tanggal Selesai terlebih dahulu.', 'warning');
+                return;
+            }
             const tbody = document.getElementById("print-laporan-tbody");
 
             let filtered = db.JurnalMengajar || [];
             if (guru) {
-                filtered = filtered.filter(j => j.Guru === guru);
+                filtered = filtered.filter(j => String(j.Guru || "").trim().toLowerCase() === String(guru).trim().toLowerCase());
             }
             filtered = filtered.filter(j => j.Tanggal >= start && j.Tanggal <= end);
 
@@ -2510,8 +2824,8 @@
             const guruName = guru || "Semua Guru";
             const uniqueClasses = [...new Set(filtered.map(j => j.Kelas))].join(', ') || "-";
             const dateOptions = { day: 'numeric', month: 'long', year: 'numeric' };
-            const formattedStart = new Date(start).toLocaleDateString('id-ID', dateOptions);
-            const formattedEnd = new Date(end).toLocaleDateString('id-ID', dateOptions);
+            const formattedStart = new Date(start + 'T00:00:00').toLocaleDateString('id-ID', dateOptions);
+            const formattedEnd = new Date(end + 'T00:00:00').toLocaleDateString('id-ID', dateOptions);
             const periodeStr = start === end ? formattedStart : `${formattedStart} s.d. ${formattedEnd}`;
 
             const metaContainer = document.getElementById("print-laporan-meta");
@@ -2540,30 +2854,78 @@
 
         function savePengaturan(event) {
             event.preventDefault();
-            db.Pengaturan.Sekolah = document.getElementById("cfg-sekolah").value;
-            db.Pengaturan.NPSN = document.getElementById("cfg-npsn").value;
-            db.Pengaturan.Kepsek = document.getElementById("cfg-kepsek").value;
+            if (!validateFormFields([
+                { id: 'cfg-sekolah', label: 'Nama Sekolah' }
+            ])) return;
+            db.Pengaturan.Sekolah = document.getElementById("cfg-sekolah").value.trim();
+            db.Pengaturan.NPSN = document.getElementById("cfg-npsn").value.trim();
+            db.Pengaturan.Kepsek = document.getElementById("cfg-kepsek").value.trim();
+            const navTitle = document.querySelector(".navbar-custom h5");
+            if (navTitle) navTitle.textContent = db.Pengaturan.Sekolah;
             saveDB("Pengaturan", db.Pengaturan, null, null);
-            Swal.fire('Tersimpan', '', 'success');
+            Swal.fire('Tersimpan', 'Pengaturan lembaga berhasil diperbarui.', 'success');
         }
 
         function processImportSiswa() {
             const fileInput = document.getElementById("import-siswa-file");
-            if (!fileInput.files.length) return;
+            if (!fileInput.files.length) {
+                Swal.fire('Peringatan', 'Pilih berkas CSV terlebih dahulu.', 'warning');
+                return;
+            }
             const reader = new FileReader();
-            reader.onload = function(e) {
-                const rows = e.target.result.split("\n");
+            reader.onload = async function(e) {
+                const rows = e.target.result.split(/\r?\n/);
+                if (!db.Siswa) db.Siswa = [];
+                const importedList = [];
+                let nextNum = db.Siswa.length + 1;
+
                 for (let i = 1; i < rows.length; i++) {
-                    const cols = rows[i].split(",");
-                    if (cols.length >= 10) {
-                        const s = { NIS: "S" + Math.floor(Math.random()*1000), NISN: cols[0].trim(), Nama: cols[1].trim(), JenisKelamin: cols[2].trim(), TempatLahir: cols[3].trim(), TanggalLahir: cols[4].trim(), Alamat: cols[5].trim(), NamaOrangTua: cols[6].trim(), NoHP: cols[7].trim(), Kelas: cols[8].trim(), Status: "Aktif" };
-                        if (!db.Siswa) db.Siswa = [];
+                    const line = rows[i].trim();
+                    if (!line) continue;
+                    const cols = line.split(",");
+                    if (cols.length >= 9) {
+                        const s = {
+                            NIS: "S" + String(nextNum++).padStart(3, '0'),
+                            NISN: (cols[0] || "").trim(),
+                            Nama: (cols[1] || "").trim(),
+                            JenisKelamin: (cols[2] || "").trim(),
+                            TempatLahir: (cols[3] || "").trim(),
+                            TanggalLahir: (cols[4] || "").trim(),
+                            Alamat: (cols[5] || "").trim(),
+                            NamaOrangTua: (cols[6] || "").trim(),
+                            NoHP: (cols[7] || "").trim(),
+                            Kelas: (cols[8] || "").trim(),
+                            Status: (cols[9] || "Aktif").trim() || "Aktif"
+                        };
                         db.Siswa.push(s);
-                        saveDB("Siswa", s, "NIS", s.NIS);
+                        importedList.push(s);
                     }
                 }
+
+                if (importedList.length === 0) {
+                    Swal.fire('Informasi', 'Tidak ada baris data valid yang ditemukan di file CSV.', 'info');
+                    return;
+                }
+
                 hideModalSafe('importSiswaModal');
-                Swal.fire('Sukses', 'Data siswa berhasil diimpor.', 'success');
+                showLoader(`Mengimpor ${importedList.length} data siswa...`);
+                saveLocalDBSafe(db);
+
+                try {
+                    const res = await fetchAPI({
+                        action: 'importSiswa',
+                        data: importedList
+                    });
+                    hideLoader();
+                    if (res && res.success) {
+                        Swal.fire('Sukses', `${importedList.length} data siswa berhasil diimpor ke database.`, 'success');
+                    } else {
+                        Swal.fire('Tersimpan Lokal', `${importedList.length} data siswa tersimpan lokal, namun gagal sinkron ke server.`, 'warning');
+                    }
+                } catch (err) {
+                    hideLoader();
+                    Swal.fire('Tersimpan Lokal', `${importedList.length} data siswa tersimpan lokal, namun gagal sinkron ke server.`, 'warning');
+                }
                 switchView('siswa');
             };
             reader.readAsText(fileInput.files[0]);
@@ -2571,74 +2933,102 @@
 
         function saveSiswa(event) {
             event.preventDefault();
+            if (!validateFormFields([
+                { id: 'siswa-nis', label: 'NIS' },
+                { id: 'siswa-nama', label: 'Nama Lengkap' },
+                { id: 'siswa-kelas', label: 'Kelas' }
+            ])) return;
+
             const idx = document.getElementById("siswa-idx").value;
             const s = {
-                NIS: document.getElementById("siswa-nis").value,
-                NISN: document.getElementById("siswa-nisn").value,
-                Nama: document.getElementById("siswa-nama").value,
+                NIS: document.getElementById("siswa-nis").value.trim(),
+                NISN: document.getElementById("siswa-nisn").value.trim(),
+                Nama: document.getElementById("siswa-nama").value.trim(),
                 JenisKelamin: document.getElementById("siswa-jk").value,
                 Kelas: document.getElementById("siswa-kelas").value,
-                TempatLahir: document.getElementById("siswa-tempat").value,
+                TempatLahir: document.getElementById("siswa-tempat").value.trim(),
                 TanggalLahir: document.getElementById("siswa-tgl").value,
-                Alamat: document.getElementById("siswa-alamat").value,
-                NamaOrangTua: document.getElementById("siswa-ortu").value,
-                NoHP: document.getElementById("siswa-hp").value,
+                Alamat: document.getElementById("siswa-alamat").value.trim(),
+                NamaOrangTua: document.getElementById("siswa-ortu").value.trim(),
+                NoHP: document.getElementById("siswa-hp").value.trim(),
                 Status: document.getElementById("siswa-status").value
             };
             if (!db.Siswa) db.Siswa = [];
-            if (idx === "") db.Siswa.push(s); else db.Siswa[idx] = s;
+            if (idx === "") db.Siswa.push(s); else db.Siswa[Number(idx)] = s;
             saveDB("Siswa", s, "NIS", s.NIS);
             hideModalSafe('siswaModal');
             switchView('siswa');
+            Swal.fire('Tersimpan!', 'Data siswa berhasil disimpan.', 'success');
         }
 
         function saveGuru(event) {
             event.preventDefault();
+            if (!validateFormFields([
+                { id: 'guru-nip', label: 'NIP' },
+                { id: 'guru-nama', label: 'Nama Lengkap & Gelar' }
+            ])) return;
+
             const idx = document.getElementById("guru-idx").value;
             const g = {
-                NIP: document.getElementById("guru-nip").value,
-                Nama: document.getElementById("guru-nama").value,
+                NIP: document.getElementById("guru-nip").value.trim(),
+                Nama: document.getElementById("guru-nama").value.trim(),
                 MataPelajaran: document.getElementById("guru-mapel").value,
-                NoHP: document.getElementById("guru-hp").value,
-                Email: document.getElementById("guru-email").value,
+                NoHP: document.getElementById("guru-hp").value.trim(),
+                Email: document.getElementById("guru-email").value.trim(),
                 Status: document.getElementById("guru-status").value
             };
             if (!db.Guru) db.Guru = [];
-            if (idx === "") db.Guru.push(g); else db.Guru[idx] = g;
+            if (idx === "") db.Guru.push(g); else db.Guru[Number(idx)] = g;
             saveDB("Guru", g, "NIP", g.NIP);
             hideModalSafe('guruModal');
             switchView('guru');
+            Swal.fire('Tersimpan!', 'Data guru berhasil disimpan.', 'success');
         }
 
         function saveMapel(event) {
             event.preventDefault();
+            if (!validateFormFields([
+                { id: 'mapel-kode', label: 'Kode Mapel' },
+                { id: 'mapel-nama', label: 'Nama Mapel' },
+                { id: 'mapel-kelas', label: 'Kelas' },
+                { id: 'mapel-guru', label: 'Guru Pengampu' }
+            ])) return;
+
             const idx = document.getElementById("mapel-idx").value;
             const m = {
-                KodeMapel: document.getElementById("mapel-kode").value,
-                NamaMataPelajaran: document.getElementById("mapel-nama").value,
+                KodeMapel: document.getElementById("mapel-kode").value.trim(),
+                NamaMataPelajaran: document.getElementById("mapel-nama").value.trim(),
                 Kelas: document.getElementById("mapel-kelas").value,
                 GuruPengampu: document.getElementById("mapel-guru").value
             };
             if (!db.MataPelajaran) db.MataPelajaran = [];
-            if (idx === "") db.MataPelajaran.push(m); else db.MataPelajaran[idx] = m;
+            if (idx === "") db.MataPelajaran.push(m); else db.MataPelajaran[Number(idx)] = m;
             saveDB("MataPelajaran", m, "KodeMapel", m.KodeMapel);
             hideModalSafe('mapelModal');
             switchView('mapel');
+            Swal.fire('Tersimpan!', 'Data mata pelajaran berhasil disimpan.', 'success');
         }
 
         function saveKelas(event) {
             event.preventDefault();
+            if (!validateFormFields([
+                { id: 'kelas-kode', label: 'Kode Kelas' },
+                { id: 'kelas-nama', label: 'Nama Rombel' },
+                { id: 'kelas-wali', label: 'Wali Kelas' }
+            ])) return;
+
             const idx = document.getElementById("kelas-idx").value;
             const k = {
-                KodeKelas: document.getElementById("kelas-kode").value,
-                NamaRombel: document.getElementById("kelas-nama").value,
+                KodeKelas: document.getElementById("kelas-kode").value.trim(),
+                NamaRombel: document.getElementById("kelas-nama").value.trim(),
                 WaliKelas: document.getElementById("kelas-wali").value
             };
             if (!db.Kelas) db.Kelas = [];
-            if (idx === "") db.Kelas.push(k); else db.Kelas[idx] = k;
+            if (idx === "") db.Kelas.push(k); else db.Kelas[Number(idx)] = k;
             saveDB("Kelas", k, "KodeKelas", k.KodeKelas);
             hideModalSafe('kelasModal');
             switchView('kelas');
+            Swal.fire('Tersimpan!', 'Data kelas berhasil disimpan.', 'success');
         }
 
         function handleLoginSubmit(event) {
@@ -2660,7 +3050,6 @@
                 })
                 .catch(() => {
                     hideLoader();
-                    // Fallback login lokal instan jika server lambat
                     if (usr === "admin" && pas === "admin123") {
                         State.currentUser = { username: "admin", nama: "Administrator Utama", role: "Admin" };
                         sessionStorage.setItem("sias_user", JSON.stringify(State.currentUser));
@@ -2674,7 +3063,15 @@
         function initDataTable(id) {
             setTimeout(() => {
                 if (typeof $ !== 'undefined' && $.fn && $.fn.DataTable) {
-                    $('#' + id).DataTable({ retrieve: true, destroy: true });
+                    const tableEl = $('#' + id);
+                    if ($.fn.DataTable.isDataTable(tableEl)) {
+                        tableEl.DataTable().destroy();
+                    }
+                    const options = { retrieve: true, destroy: true };
+                    if (id === 'jurnal-table') {
+                        options.order = [[0, 'desc']];
+                    }
+                    tableEl.DataTable(options);
                 }
             }, 50);
         }
@@ -2683,7 +3080,8 @@
             const ctxAbsen = document.getElementById('absensiChart');
             const ctxNilai = document.getElementById('nilaiChart');
             
-            if (ctxAbsen && !State.charts.absen) {
+            if (ctxAbsen) {
+                if (State.charts.absen) State.charts.absen.destroy();
                 State.charts.absen = new Chart(ctxAbsen, {
                     type: 'doughnut',
                     data: { 
@@ -2709,7 +3107,8 @@
                 });
             }
             
-            if (ctxNilai && !State.charts.nilai) {
+            if (ctxNilai) {
+                if (State.charts.nilai) State.charts.nilai.destroy();
                 const ctx = ctxNilai.getContext('2d');
                 let gradient = ctx.createLinearGradient(0, 0, 0, 300);
                 gradient.addColorStop(0, 'rgba(5, 150, 105, 0.4)');
@@ -2731,7 +3130,7 @@
                             pointRadius: 4,
                             pointHoverRadius: 6,
                             fill: true,
-                            tension: 0.4 // Ini yang membuat grafiknya menjadi kurva mulus modern
+                            tension: 0.4
                         }] 
                     },
                     options: { 
@@ -2757,6 +3156,66 @@
         }
 
         function exportExcel(sheetName) {
+            if (sheetName === 'Siswa') {
+                const isGuru = State.currentUser && State.currentUser.role === 'Guru';
+                const allowedClasses = getAllowedClasses();
+                let dataExport = db.Siswa || [];
+                if (isGuru) dataExport = dataExport.filter(s => allowedClasses.includes(s.Kelas));
+
+                if (dataExport.length === 0) {
+                    Swal.fire('Informasi', 'Tidak ada data siswa untuk diekspor.', 'info');
+                    return;
+                }
+
+                let tableHTML = `
+                    <table border="1">
+                        <thead>
+                            <tr>
+                                <th style="background-color: #059669; color: white;">NIS</th>
+                                <th style="background-color: #059669; color: white;">NISN</th>
+                                <th style="background-color: #059669; color: white;">Nama Lengkap</th>
+                                <th style="background-color: #059669; color: white;">Jenis Kelamin</th>
+                                <th style="background-color: #059669; color: white;">Tempat Lahir</th>
+                                <th style="background-color: #059669; color: white;">Tanggal Lahir</th>
+                                <th style="background-color: #059669; color: white;">Alamat</th>
+                                <th style="background-color: #059669; color: white;">Nama Orang Tua</th>
+                                <th style="background-color: #059669; color: white;">No HP</th>
+                                <th style="background-color: #059669; color: white;">Kelas</th>
+                                <th style="background-color: #059669; color: white;">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${dataExport.map(s => `
+                                <tr>
+                                    <td>${s.NIS || ''}</td>
+                                    <td>'${s.NISN || ''}</td>
+                                    <td>${s.Nama || ''}</td>
+                                    <td>${s.JenisKelamin || ''}</td>
+                                    <td>${s.TempatLahir || ''}</td>
+                                    <td>${s.TanggalLahir || ''}</td>
+                                    <td>${s.Alamat || ''}</td>
+                                    <td>${s.NamaOrangTua || ''}</td>
+                                    <td>'${s.NoHP || ''}</td>
+                                    <td>${s.Kelas || ''}</td>
+                                    <td>${s.Status || ''}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>`;
+
+                const excelHeader = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'><head><meta charset='utf-8'><title>Data Siswa</title><style>table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #000; padding: 5px; }</style></head><body>`;
+                const html = excelHeader + `<h3>Data Siswa - ${db.Pengaturan ? db.Pengaturan.Sekolah : 'SDN 011 Sangatta Selatan'}</h3>` + tableHTML + `</body></html>`;
+                const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Data_Siswa_${getLocalDateString()}.xls`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                return;
+            }
             Swal.fire('Ekspor', `Data ${sheetName} berhasil diekspor.`, 'success');
         }
 
